@@ -10,3 +10,4 @@ class ListingsConfig(AppConfig):
     def ready(self):
         # Uploads use the primary photo, not portrait depth maps or HDR auxiliaries.
         register_heif_opener(thumbnails=False, depth_images=False, aux_images=False)
+        from . import signals  # noqa: F401

@@ -137,6 +137,8 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "reviews",
             "reports",
             "renewals",
+            "new_ads",
+            "ad_activity",
             "marketing",
         }
         unknown_keys = set(value) - allowed_keys
@@ -728,6 +730,9 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
                 **(profile_data or {}),
                 **flat_profile_data,
             }.items():
+                if field == "notification_preferences":
+                    # Older app versions submit only the preferences they know.
+                    value = {**(profile.notification_preferences or {}), **value}
                 setattr(profile, field, value)
 
             profile.save()

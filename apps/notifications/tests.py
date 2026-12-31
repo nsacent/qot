@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core import mail
+from django.db import transaction
 from django.test import TestCase, override_settings
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -35,6 +36,41 @@ class NotificationPreferenceServiceTests(TestCase):
             password="test-password",
         )
 
+    @patch("apps.notifications.services.deliver_notification_push")
+    @patch("apps.notifications.services.broadcast_notification")
+    def test_rolled_back_notification_never_reaches_websocket_or_device(self, broadcast, push):
+        with self.captureOnCommitCallbacks(execute=True):
+            with transaction.atomic():
+                create_notification(
+                    user=self.user,
+                    notification_type=Notification.TYPE_LISTING_ENGAGEMENT,
+                    title="Ad activity",
+                    message="Someone viewed your ad.",
+                    deliver_email=False,
+                    dedupe_key="rollback-event",
+                )
+                transaction.set_rollback(True)
+        broadcast.assert_not_called()
+        push.assert_not_called()
+        self.assertFalse(Notification.objects.exists())
+
+    @patch("apps.notifications.services.deliver_notification_push")
+    @patch("apps.notifications.services.broadcast_notification")
+    def test_repeated_event_creates_and_delivers_only_one_notification(self, broadcast, push):
+        with self.captureOnCommitCallbacks(execute=True):
+            for _ in range(2):
+                create_notification(
+                    user=self.user,
+                    notification_type=Notification.TYPE_LISTING_ENGAGEMENT,
+                    title="Ad activity",
+                    message="Someone viewed your ad.",
+                    deliver_email=False,
+                    dedupe_key="one-activity-event",
+                )
+        self.assertEqual(Notification.objects.count(), 1)
+        broadcast.assert_called_once()
+        push.assert_called_once()
+
     @patch("apps.notifications.services.broadcast_notification")
     def test_listing_notification_uses_the_ad_cover_image(self, broadcast):
         region = Region.objects.create(name="Central", slug="central-push")
@@ -63,15 +99,16 @@ class NotificationPreferenceServiceTests(TestCase):
             is_primary=True,
         )
 
-        notification = create_notification(
-            user=self.user,
-            notification_type=Notification.TYPE_LISTING_APPROVED,
-            title="Ad approved",
-            message="Your ad is live.",
-            listing=listing,
-            deliver_email=False,
-            deliver_push=False,
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            notification = create_notification(
+                user=self.user,
+                notification_type=Notification.TYPE_LISTING_APPROVED,
+                title="Ad approved",
+                message="Your ad is live.",
+                listing=listing,
+                deliver_email=False,
+                deliver_push=False,
+            )
 
         self.assertEqual(
             notification.image_url,
@@ -100,13 +137,14 @@ class NotificationPreferenceServiceTests(TestCase):
 
     @patch("apps.notifications.services.broadcast_notification")
     def test_enabled_preference_creates_notification(self, broadcast):
-        result = create_notification(
-            user=self.user,
-            notification_type=Notification.TYPE_MESSAGE,
-            title="New message",
-            message="A test message.",
-            preference_key="messages",
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            result = create_notification(
+                user=self.user,
+                notification_type=Notification.TYPE_MESSAGE,
+                title="New message",
+                message="A test message.",
+                preference_key="messages",
+            )
 
         self.assertIsNotNone(result)
         self.assertTrue(Notification.objects.filter(user=self.user).exists())

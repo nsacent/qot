@@ -76,7 +76,9 @@ class ListingAdmin(admin.ModelAdmin):
     ]
 
     def approve_listings(self, request, queryset):
-        queryset.update(status=Listing.STATUS_ACTIVE)
+        for listing in queryset.exclude(status=Listing.STATUS_ACTIVE):
+            listing.status = Listing.STATUS_ACTIVE
+            listing.save(update_fields=["status", "updated_at"])
 
     approve_listings.short_description = "Approve selected listings"
 

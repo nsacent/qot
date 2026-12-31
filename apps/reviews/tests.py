@@ -78,19 +78,20 @@ class VerifiedTransactionReviewTests(APITestCase):
 
     @patch("apps.notifications.services.broadcast_notification")
     def test_accepted_buyer_can_submit_verified_transaction_review(self, broadcast):
-        response = self.client.post(
-            "/api/v1/reviews/",
-            {
-                "seller": self.seller.id,
-                "listing": self.listing.id,
-                "rating": 5,
-                "item_accuracy_rating": 5,
-                "item_condition_rating": 4,
-                "communication_rating": 5,
-                "comment": "The item matched the ad and the seller communicated well.",
-            },
-            format="json",
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                "/api/v1/reviews/",
+                {
+                    "seller": self.seller.id,
+                    "listing": self.listing.id,
+                    "rating": 5,
+                    "item_accuracy_rating": 5,
+                    "item_condition_rating": 4,
+                    "communication_rating": 5,
+                    "comment": "The item matched the ad and the seller communicated well.",
+                },
+                format="json",
+            )
 
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         review = SellerReview.objects.get(reviewer=self.reviewer)
@@ -173,8 +174,9 @@ class VerifiedTransactionReviewTests(APITestCase):
 
     @patch("apps.notifications.services.broadcast_notification")
     def test_transaction_review_prompt_is_created_only_once(self, broadcast):
-        first_result = create_transaction_review_prompts(self.listing)
-        second_result = create_transaction_review_prompts(self.listing)
+        with self.captureOnCommitCallbacks(execute=True):
+            first_result = create_transaction_review_prompts(self.listing)
+            second_result = create_transaction_review_prompts(self.listing)
 
         self.assertEqual(len(first_result), 1)
         self.assertEqual(second_result, [])

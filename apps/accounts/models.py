@@ -20,6 +20,8 @@ def default_notification_preferences():
         "reviews": True,
         "reports": True,
         "renewals": True,
+        "new_ads": True,
+        "ad_activity": True,
         "marketing": False,
     }
 

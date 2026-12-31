@@ -78,7 +78,7 @@ from apps.notifications.services import (
     broadcast_notification,
     deliver_notifications_push,
 )
-from apps.notifications.models import Notification, PushDevice
+from apps.notifications.models import ListingPublication, Notification, PushDevice
 
 
 logger = logging.getLogger(__name__)
@@ -739,6 +739,13 @@ class ApproveListingAPIView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        if listing.status == Listing.STATUS_ACTIVE:
+            return Response({
+                "message": "Listing is already approved.",
+                "listing": AdminListingSerializer(listing).data,
+            })
+
+        previously_announced = ListingPublication.objects.filter(listing=listing).exists()
         listing.status = Listing.STATUS_ACTIVE
         listing.rejection_reason = ""
         listing.review_submission_type = Listing.REVIEW_NEW
@@ -751,9 +758,13 @@ class ApproveListingAPIView(APIView):
             "updated_at",
         ])
 
-        create_listing_approved_notification(listing)
+        if previously_announced:
+            create_listing_approved_notification(listing)
         calculate_user_trust_score(listing.seller)
-        notify_saved_search_matches_for_listing(listing)
+        transaction.on_commit(
+            lambda: notify_saved_search_matches_for_listing(listing),
+            robust=True,
+        )
 
         return Response(
             {

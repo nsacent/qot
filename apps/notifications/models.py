@@ -8,6 +8,8 @@ class Notification(models.Model):
     TYPE_LISTING_REJECTED = "listing_rejected"
     TYPE_LISTING_DELETED = "listing_deleted"
     TYPE_LISTING_EXPIRED = "listing_expired"
+    TYPE_LISTING_PUBLISHED = "listing_published"
+    TYPE_LISTING_ENGAGEMENT = "listing_engagement"
     TYPE_FAVORITE = "favorite"
     TYPE_FOLLOW = "follow"
     TYPE_REVIEW = "review"
@@ -22,6 +24,8 @@ class Notification(models.Model):
         (TYPE_LISTING_REJECTED, "Ad Rejected"),
         (TYPE_LISTING_DELETED, "Ad Removed"),
         (TYPE_LISTING_EXPIRED, "Ad Expired"),
+        (TYPE_LISTING_PUBLISHED, "New Ad"),
+        (TYPE_LISTING_ENGAGEMENT, "Ad Activity"),
         (TYPE_FAVORITE, "Ad Saved"),
         (TYPE_FOLLOW, "New Follower"),
         (TYPE_REVIEW, "New Review"),
@@ -64,6 +68,8 @@ class Notification(models.Model):
 
     action_url = models.CharField(max_length=500, blank=True)
     image_url = models.URLField(max_length=1000, blank=True)
+    # Null for ordinary notifications; unique keys make repeated event requests safe.
+    dedupe_key = models.CharField(max_length=255, unique=True, null=True, blank=True)
 
     is_read = models.BooleanField(default=False, db_index=True)
 
@@ -79,6 +85,17 @@ class Notification(models.Model):
 
     def __str__(self):
         return f"{self.user} - {self.title}"
+
+
+class ListingPublication(models.Model):
+    """A durable first-publication receipt independent of mutable ad fields."""
+
+    listing = models.OneToOneField(
+        "listings.Listing",
+        on_delete=models.CASCADE,
+        related_name="publication_receipt",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class PushDevice(models.Model):

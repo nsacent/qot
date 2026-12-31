@@ -9,6 +9,7 @@ from .filters import ListingFilter
 
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from .models import Listing, ListingAttribute, ListingDraft, ListingImage, PendingListingImage
@@ -48,6 +49,10 @@ from apps.searches.alerts import notify_saved_search_matches_for_listing
 from apps.notifications.services import (
     create_transaction_review_prompts,
     notify_admins_new_listing,
+)
+from apps.notifications.engagement import (
+    TRACKED_ENGAGEMENT_KINDS,
+    notify_listing_engagement,
 )
 
 
@@ -798,11 +803,12 @@ class ListingDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
     def retrieve(self, request, *args, **kwargs):
         listing = self.get_object()
 
-        if listing.status == Listing.STATUS_ACTIVE:
+        if listing.status == Listing.STATUS_ACTIVE and request.query_params.get("track_view") != "0":
             Listing.objects.filter(pk=listing.pk).update(
                 views_count=F("views_count") + 1
             )
             listing.refresh_from_db(fields=["views_count"])
+            notify_listing_engagement(listing, "view", actor=request.user)
 
         serializer = self.get_serializer(listing)
         return Response(serializer.data)
@@ -1453,25 +1459,68 @@ class ReorderListingImagesAPIView(APIView):
         )
 
 
+class ListingEngagementThrottle(UserRateThrottle):
+    scope = "listing_engagement"
+    rate = "30/min"
+
+
+def public_engagement_listings():
+    return (
+        Listing.objects.select_related("seller", "seller__profile")
+        .filter(
+            status=Listing.STATUS_ACTIVE,
+            seller__is_active=True,
+            seller__is_banned=False,
+            seller__is_frozen=False,
+        )
+        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+    )
+
+
 class TrackListingShareAPIView(APIView):
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ListingEngagementThrottle]
 
     def post(self, request, pk):
-        updated = (
-            Listing.objects
-            .exclude(status=Listing.STATUS_DELETED)
-            .filter(pk=pk)
-            .update(shares_count=F("shares_count") + 1)
-        )
-
-        if not updated:
+        try:
+            listing = public_engagement_listings().get(pk=pk)
+        except Listing.DoesNotExist:
             return Response(
                 {"detail": "Listing not found."},
                 status=status.HTTP_404_NOT_FOUND,
             )
 
-        shares_count = Listing.objects.values_list(
-            "shares_count",
-            flat=True,
-        ).get(pk=pk)
-        return Response({"shares_count": shares_count})
+        Listing.objects.filter(pk=listing.pk).update(shares_count=F("shares_count") + 1)
+        listing.refresh_from_db(fields=["shares_count"])
+        notify_listing_engagement(listing, "share", actor=request.user)
+        return Response({"shares_count": listing.shares_count})
+
+
+class TrackListingEngagementAPIView(APIView):
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ListingEngagementThrottle]
+
+    def post(self, request, pk):
+        kind = request.data.get("kind") if isinstance(request.data, dict) else None
+        if not isinstance(kind, str) or kind not in TRACKED_ENGAGEMENT_KINDS:
+            return Response(
+                {"kind": ["Choose view, call, whatsapp, or phone."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            listing = public_engagement_listings().get(pk=pk)
+        except Listing.DoesNotExist:
+            return Response(
+                {"detail": "Listing not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        response_data = {"tracked": True}
+        if kind == "view":
+            Listing.objects.filter(pk=listing.pk).update(views_count=F("views_count") + 1)
+            listing.refresh_from_db(fields=["views_count"])
+            response_data["views_count"] = listing.views_count
+
+        notify_listing_engagement(listing, kind, actor=request.user)
+        return Response(response_data, status=status.HTTP_200_OK)

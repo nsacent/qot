@@ -840,7 +840,36 @@ class NotificationPreferenceTests(APITestCase):
         self.user.profile.refresh_from_db()
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(self.user.profile.notification_preferences, preferences)
+        for key, enabled in preferences.items():
+            self.assertEqual(self.user.profile.notification_preferences[key], enabled)
+        self.assertTrue(self.user.profile.notification_preferences["new_ads"])
+        self.assertTrue(self.user.profile.notification_preferences["ad_activity"])
+
+    def test_older_client_saves_preserve_new_notification_opt_outs(self):
+        self.user.profile.notification_preferences.update(new_ads=False, ad_activity=False)
+        self.user.profile.save(update_fields=["notification_preferences"])
+        response = self.client.patch(
+            self.me_url,
+            {"profile": {"notification_preferences": {"messages": False}}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.profile.refresh_from_db()
+        preferences = self.user.profile.notification_preferences
+        self.assertFalse(preferences["new_ads"])
+        self.assertFalse(preferences["ad_activity"])
+        self.assertFalse(preferences["messages"])
+
+    def test_new_ad_preferences_can_be_disabled(self):
+        response = self.client.patch(
+            self.me_url,
+            {"profile": {"notification_preferences": {"new_ads": False, "ad_activity": False}}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.profile.refresh_from_db()
+        self.assertFalse(self.user.profile.notification_preferences["new_ads"])
+        self.assertFalse(self.user.profile.notification_preferences["ad_activity"])
 
     def test_notification_preferences_reject_unknown_keys(self):
         response = self.client.patch(

@@ -438,6 +438,7 @@ def create_notification(
     preference_key=None,
     deliver_email=True,
     deliver_push=True,
+    dedupe_key=None,
 ):
     if preference_key:
         profile = getattr(user, "profile", None)
@@ -450,7 +451,7 @@ def create_notification(
     if not notification_image_url and listing is not None:
         notification_image_url = _listing_cover_url(listing)
 
-    notification = Notification.objects.create(
+    notification_data = dict(
         user=user,
         notification_type=notification_type,
         title=title,
@@ -460,19 +461,33 @@ def create_notification(
         action_url=action_url,
         image_url=notification_image_url,
     )
+    if dedupe_key:
+        notification, created = Notification.objects.get_or_create(
+            dedupe_key=dedupe_key,
+            defaults=notification_data,
+        )
+        if not created:
+            return None
+    else:
+        notification = Notification.objects.create(**notification_data)
 
-    broadcast_notification(notification)
+    transaction.on_commit(
+        lambda: broadcast_notification(notification),
+        robust=True,
+    )
     if deliver_email:
         transaction.on_commit(
             lambda notification_id=notification.pk: deliver_notification_email(
                 notification_id
-            )
+            ),
+            robust=True,
         )
     if deliver_push:
         transaction.on_commit(
             lambda notification_id=notification.pk: deliver_notification_push(
                 notification_id
-            )
+            ),
+            robust=True,
         )
 
     return notification
@@ -763,6 +778,13 @@ def create_payment_failed_notification(payment):
 
 
 def create_saved_search_match_notification(user, listing, saved_search):
+    # First-publication alerts already take this user to the same ad.
+    if Notification.objects.filter(
+        user=user,
+        listing=listing,
+        notification_type=Notification.TYPE_LISTING_PUBLISHED,
+    ).exists():
+        return None
     return create_notification(
         user=user,
         notification_type=Notification.TYPE_SYSTEM,
