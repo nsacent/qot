@@ -55,13 +55,13 @@ class PushDeviceRegistrationDedupeMiddlewareTests(SimpleTestCase):
             HTTP_AUTHORIZATION=f"Bearer {token}",
         )
 
-    def test_repeated_registration_is_answered_without_calling_the_api_again(self):
+    def test_repeated_registration_always_reaches_authenticated_endpoint(self):
         first = self.middleware(self.request())
         duplicate = self.middleware(self.request())
 
         self.assertEqual(first.status_code, 201)
-        self.assertEqual(duplicate.status_code, 200)
-        self.assertEqual(self.calls, 1)
+        self.assertEqual(duplicate.status_code, 201)
+        self.assertEqual(self.calls, 2)
 
     def test_different_authenticated_device_is_not_deduplicated(self):
         self.middleware(self.request(device_id="first-device"))
@@ -69,3 +69,21 @@ class PushDeviceRegistrationDedupeMiddlewareTests(SimpleTestCase):
 
         self.assertEqual(second.status_code, 201)
         self.assertEqual(self.calls, 2)
+
+    def test_failed_registration_is_not_cached_as_a_success(self):
+        responses = iter([
+            JsonResponse({"detail": "Temporarily unavailable"}, status=503),
+            JsonResponse({"registered": True}, status=201),
+        ])
+        middleware = PushDeviceRegistrationDedupeMiddleware(lambda request: next(responses))
+        self.assertEqual(middleware(self.request()).status_code, 503)
+        self.assertEqual(middleware(self.request()).status_code, 201)
+
+    def test_success_does_not_bypass_later_authentication_failure(self):
+        responses = iter([
+            JsonResponse({"registered": True}, status=201),
+            JsonResponse({"detail": "Session revoked"}, status=401),
+        ])
+        middleware = PushDeviceRegistrationDedupeMiddleware(lambda request: next(responses))
+        self.assertEqual(middleware(self.request()).status_code, 201)
+        self.assertEqual(middleware(self.request()).status_code, 401)

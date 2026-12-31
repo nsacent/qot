@@ -1,0 +1,10 @@
+[Unit]
+Description=Check QOT push delivery every minute
+
+[Timer]
+OnBootSec=1m
+OnUnitInactiveSec=1m
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

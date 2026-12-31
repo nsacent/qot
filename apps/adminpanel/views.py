@@ -79,7 +79,8 @@ from apps.notifications.services import (
     broadcast_notification,
     deliver_notifications_push,
 )
-from apps.notifications.models import ListingPublication, Notification, PushDevice
+from apps.notifications.models import ListingPublication, Notification, PushDelivery, PushDevice
+from apps.notifications.delivery import queue_notifications_push
 
 
 logger = logging.getLogger(__name__)
@@ -198,23 +199,83 @@ class AdminActivityLogListAPIView(generics.ListAPIView):
 class AdminPushBroadcastListCreateAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsAdministrator]
 
+    @staticmethod
+    def _delivery_counts(relation=""):
+        row_id = f"{relation}id"
+        status_field = f"{relation}status"
+        return {
+            "tracked_devices": Count(row_id),
+            "queued_devices": Count(
+                row_id, filter=Q(**{f"{status_field}__in": ["queued", "sending"]}),
+            ),
+            "awaiting_receipts": Count(
+                row_id, filter=Q(**{status_field: "ticket_accepted"}),
+            ),
+            "provider_accepted_devices": Count(
+                row_id, filter=Q(**{status_field: "provider_accepted"}),
+            ),
+            "failed_devices": Count(row_id, filter=Q(**{status_field: "failed"})),
+            "unconfirmed_devices": Count(row_id, filter=Q(**{status_field: "unknown"})),
+            "cancelled_devices": Count(row_id, filter=Q(**{status_field: "cancelled"})),
+        }
+
+    def _broadcasts_with_delivery_counts(self):
+        return (
+            AdminPushBroadcast.objects.select_related("created_by")
+            .annotate(
+                **self._delivery_counts("deliveries__"),
+                expo_accepted_devices=Count(
+                    "deliveries", filter=Q(deliveries__ticket_accepted_at__isnull=False),
+                ),
+            )
+        )
+
     def get(self, request):
         broadcasts = (
-            AdminPushBroadcast.objects
-            .select_related("created_by")
+            self._broadcasts_with_delivery_counts()
             .order_by("-created_at", "-id")[:30]
         )
-        active_devices = PushDevice.objects.filter(is_active=True)
+        registrations = PushDevice.objects.filter(is_active=True).aggregate(
+            active_devices=Count("id"),
+            android_devices=Count("id", filter=Q(platform=PushDevice.PLATFORM_ANDROID)),
+            ios_devices=Count("id", filter=Q(platform=PushDevice.PLATFORM_IOS)),
+        )
+        coverage = User.objects.filter(
+            is_active=True, is_banned=False, is_frozen=False,
+        ).aggregate(
+            eligible_users=Count("id", distinct=True),
+            users_with_registered_devices=Count(
+                "id", filter=Q(push_devices__is_active=True), distinct=True,
+            ),
+            android_registered_users=Count(
+                "id", filter=Q(
+                    push_devices__is_active=True,
+                    push_devices__platform=PushDevice.PLATFORM_ANDROID,
+                ), distinct=True,
+            ),
+            ios_registered_users=Count(
+                "id", filter=Q(
+                    push_devices__is_active=True,
+                    push_devices__platform=PushDevice.PLATFORM_IOS,
+                ), distinct=True,
+            ),
+        )
+        coverage["users_without_registered_devices"] = (
+            coverage["eligible_users"] - coverage["users_with_registered_devices"]
+        )
         return Response(
             {
                 "summary": {
-                    "active_devices": active_devices.count(),
-                    "android_devices": active_devices.filter(
-                        platform=PushDevice.PLATFORM_ANDROID,
-                    ).count(),
-                    "ios_devices": active_devices.filter(
-                        platform=PushDevice.PLATFORM_IOS,
-                    ).count(),
+                    **registrations,
+                    **coverage,
+                    **PushDelivery.objects.aggregate(**self._delivery_counts()),
+                    "delivery_errors": list(
+                        PushDelivery.objects.filter(status__in=["failed", "unknown"])
+                        .exclude(last_error="")
+                        .values("platform", "last_error")
+                        .annotate(total=Count("id"))
+                        .order_by("-total", "platform", "last_error")[:10]
+                    ),
                 },
                 "results": AdminPushBroadcastSerializer(
                     broadcasts,
@@ -314,6 +375,13 @@ class AdminPushBroadcastListCreateAPIView(APIView):
                 ],
                 batch_size=500,
             )
+            deliveries = queue_notifications_push(
+                notifications,
+                platform=push_platform,
+                broadcast=admin_broadcast,
+            )
+            admin_broadcast.targeted_devices = len(deliveries)
+            admin_broadcast.save(update_fields=["targeted_devices"])
 
         for notification in notifications:
             try:
@@ -327,6 +395,7 @@ class AdminPushBroadcastListCreateAPIView(APIView):
         result = deliver_notifications_push(
             notifications,
             platform=push_platform,
+            broadcast=admin_broadcast,
         )
         admin_broadcast.targeted_devices = result["targeted"]
         admin_broadcast.accepted_devices = result["accepted"]
@@ -339,7 +408,7 @@ class AdminPushBroadcastListCreateAPIView(APIView):
 
         return Response(
             AdminPushBroadcastSerializer(
-                admin_broadcast,
+                self._broadcasts_with_delivery_counts().get(pk=admin_broadcast.pk),
                 context={"request": request},
             ).data,
             status=status.HTTP_201_CREATED,

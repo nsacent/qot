@@ -70,6 +70,15 @@ class AdminPushBroadcastSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     image_url = serializers.SerializerMethodField()
+    accepted_devices = serializers.SerializerMethodField()
+    tracked_devices = serializers.IntegerField(read_only=True, default=0)
+    queued_devices = serializers.IntegerField(read_only=True, default=0)
+    awaiting_receipts = serializers.IntegerField(read_only=True, default=0)
+    provider_accepted_devices = serializers.IntegerField(read_only=True, default=0)
+    failed_devices = serializers.IntegerField(read_only=True, default=0)
+    unconfirmed_devices = serializers.IntegerField(read_only=True, default=0)
+    cancelled_devices = serializers.IntegerField(read_only=True, default=0)
+    untracked_devices = serializers.SerializerMethodField()
 
     class Meta:
         model = AdminPushBroadcast
@@ -90,6 +99,14 @@ class AdminPushBroadcastSerializer(serializers.ModelSerializer):
             "targeted_devices",
             "accepted_devices",
             "rejected_devices",
+            "tracked_devices",
+            "queued_devices",
+            "awaiting_receipts",
+            "provider_accepted_devices",
+            "failed_devices",
+            "unconfirmed_devices",
+            "cancelled_devices",
+            "untracked_devices",
             "created_at",
         ]
         read_only_fields = fields
@@ -100,6 +117,12 @@ class AdminPushBroadcastSerializer(serializers.ModelSerializer):
 
         request = self.context.get("request")
         return request.build_absolute_uri(obj.image.url) if request else obj.image.url
+
+    def get_untracked_devices(self, obj):
+        return max(obj.targeted_devices - getattr(obj, "tracked_devices", 0), 0)
+
+    def get_accepted_devices(self, obj):
+        return max(obj.accepted_devices, getattr(obj, "expo_accepted_devices", 0))
 
 
 class AdminPushBroadcastCreateSerializer(serializers.Serializer):

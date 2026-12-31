@@ -34,6 +34,11 @@ DJANGO_SETTINGS_MODULE=config.settings.prod venv/bin/python manage.py cleanup_pe
 
 systemctl restart qot-api.service
 
+install -m 0644 "${API_DIR}/deploy/systemd/qot-push-delivery.service" /etc/systemd/system/qot-push-delivery.service
+install -m 0644 "${API_DIR}/deploy/systemd/qot-push-delivery.timer" /etc/systemd/system/qot-push-delivery.timer
+systemctl daemon-reload
+systemctl enable --now qot-push-delivery.timer
+
 cd "${WEB_DIR}"
 git pull --ff-only origin main
 npm ci

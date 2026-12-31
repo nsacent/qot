@@ -8,6 +8,7 @@ from apps.accounts.models import User
 from apps.listings.models import Listing
 
 from .models import ListingPublication, Notification
+from .delivery import queue_notifications_push
 from .services import (
     _listing_cover_url,
     broadcast_notification,
@@ -18,13 +19,15 @@ from .services import (
 logger = logging.getLogger(__name__)
 
 
-def deliver_publication_notifications(notification_ids):
+def deliver_publication_notifications(notification_ids, *, send_push=True):
     notifications = list(Notification.objects.filter(pk__in=notification_ids))
     for notification in notifications:
         try:
             broadcast_notification(notification)
         except Exception:
             logger.exception("Unable to broadcast new-ad notification %s", notification.pk)
+    if not send_push:
+        return
     result = deliver_notifications_push(notifications)
     logger.info(
         "New-ad push: accounts=%s targeted=%s accepted=%s rejected=%s",
@@ -32,7 +35,7 @@ def deliver_publication_notifications(notification_ids):
     )
 
 
-def announce_new_listing(listing_id):
+def announce_new_listing(listing_id, *, deliver_immediately=True):
     """One inbox alert per eligible account, then push to all its active devices."""
     with transaction.atomic():
         listing = (
@@ -88,11 +91,14 @@ def announce_new_listing(listing_id):
             image_url=cover_url,
             preference_key="listing_approvals",
             dedupe_key=f"listing-first-approval:{listing.pk}",
+            send_push_immediately=deliver_immediately,
+            deliver_email=deliver_immediately,
         )
         ListingPublication.objects.create(listing=listing)
+        queue_notifications_push(notifications)
         notification_ids = [notification.pk for notification in notifications]
         transaction.on_commit(
-            lambda: deliver_publication_notifications(notification_ids),
+            lambda: deliver_publication_notifications(notification_ids, send_push=deliver_immediately),
             robust=True,
         )
     return notifications

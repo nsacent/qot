@@ -1,0 +1,15 @@
+[Unit]
+Description=Process QOT push delivery retries and provider receipts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=qotug2471
+Group=qotug2471
+WorkingDirectory=/home/qot.ug/public_html/api
+Environment=DJANGO_SETTINGS_MODULE=config.settings.prod
+ExecStart=/home/qot.ug/public_html/api/venv/bin/python manage.py process_push_deliveries --limit 500
+TimeoutStartSec=120
+NoNewPrivileges=true
+PrivateTmp=true

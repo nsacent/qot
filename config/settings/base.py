@@ -24,6 +24,9 @@ ADMIN_BACKUP_TIMEOUT = config("ADMIN_BACKUP_TIMEOUT", default=900, cast=int)
 PG_DUMP_BINARY = config("PG_DUMP_BINARY", default="pg_dump")
 PG_RESTORE_BINARY = config("PG_RESTORE_BINARY", default="pg_restore")
 
+# Optional Expo enhanced push security; shared by sends and receipt requests.
+EXPO_PUSH_ACCESS_TOKEN = config("EXPO_PUSH_ACCESS_TOKEN", default="")
+
 _AFRICAS_TALKING_ENV_FILE = BASE_DIR / ".env.africas_talking"
 _africas_talking_config = (
     Config(RepositoryEnv(str(_AFRICAS_TALKING_ENV_FILE)))

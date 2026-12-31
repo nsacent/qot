@@ -127,3 +127,56 @@ class PushDevice(models.Model):
 
     def __str__(self):
         return f"{self.user} - {self.platform}"
+
+
+class PushDelivery(models.Model):
+    """Durable per-device delivery state; provider acceptance is not a display receipt."""
+
+    QUEUED = "queued"
+    SENDING = "sending"
+    TICKET_ACCEPTED = "ticket_accepted"
+    PROVIDER_ACCEPTED = "provider_accepted"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+    CANCELLED = "cancelled"
+    STATUS_CHOICES = [
+        (QUEUED, "Waiting to send"),
+        (SENDING, "Sending"),
+        (TICKET_ACCEPTED, "Queued by Expo"),
+        (PROVIDER_ACCEPTED, "Accepted by Apple or Google"),
+        (FAILED, "Failed"),
+        (UNKNOWN, "Unconfirmed"),
+        (CANCELLED, "Cancelled"),
+    ]
+
+    notification = models.ForeignKey(Notification, on_delete=models.CASCADE, related_name="push_deliveries")
+    device = models.ForeignKey(PushDevice, on_delete=models.CASCADE, related_name="deliveries")
+    broadcast = models.ForeignKey(
+        "adminpanel.AdminPushBroadcast", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="deliveries",
+    )
+    # Keep the original destination private so a delayed receipt cannot disable
+    # a rotated token, and retries cannot follow a token to a different account.
+    expo_push_token = models.CharField(max_length=255)
+    platform = models.CharField(max_length=20, choices=PushDevice.PLATFORM_CHOICES)
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default=QUEUED, db_index=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    ticket_id = models.CharField(max_length=255, blank=True, db_index=True)
+    last_error = models.CharField(max_length=100, blank=True)
+    next_attempt_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    ticket_accepted_at = models.DateTimeField(null=True, blank=True)
+    receipt_due_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    receipt_checked_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["notification", "device"], name="unique_notification_device_push"),
+        ]
+        indexes = [
+            models.Index(fields=["status", "next_attempt_at"], name="push_delivery_send_due"),
+            models.Index(fields=["status", "receipt_due_at"], name="push_delivery_receipt_due"),
+        ]

@@ -141,168 +141,16 @@ def deliver_notification_push(notification_id):
         notification = Notification.objects.get(pk=notification_id)
     except Notification.DoesNotExist:
         return 0
-
-    devices = list(
-        PushDevice.objects.filter(
-            user=notification.user,
-            is_active=True,
-        ).only("id", "expo_push_token")
-    )
-    if not devices:
-        return 0
-
-    delivered = 0
-    app_url = _notification_app_url(notification)
-    unread_count = Notification.objects.filter(
-        user=notification.user,
-        is_read=False,
-    ).count()
-
-    for offset in range(0, len(devices), 100):
-        device_batch = devices[offset:offset + 100]
-        messages = []
-        for device in device_batch:
-            message = {
-                "to": device.expo_push_token,
-                "title": notification.title,
-                "body": notification.message,
-                "sound": "default",
-                "priority": "high",
-                "channelId": "qot-updates",
-                "badge": unread_count,
-                "data": {
-                    "url": app_url,
-                    "notification_id": notification.id,
-                    "notification_type": notification.notification_type,
-                    "image_url": notification.image_url,
-                },
-            }
-            if notification.image_url:
-                message["richContent"] = {"image": notification.image_url}
-                message["mutableContent"] = True
-            messages.append(message)
-
-        try:
-            response = requests.post(
-                EXPO_PUSH_URL,
-                json=messages,
-                headers={
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                },
-                timeout=8,
-            )
-            response.raise_for_status()
-            tickets = response.json().get("data", [])
-        except (requests.RequestException, ValueError, AttributeError):
-            continue
-
-        invalid_device_ids = []
-        for device, ticket in zip(device_batch, tickets):
-            if ticket.get("status") == "ok":
-                delivered += 1
-                continue
-            if ticket.get("details", {}).get("error") == "DeviceNotRegistered":
-                invalid_device_ids.append(device.id)
-
-        if invalid_device_ids:
-            PushDevice.objects.filter(id__in=invalid_device_ids).update(is_active=False)
-
-    return delivered
+    return deliver_notifications_push([notification])["accepted"]
 
 
-def deliver_notifications_push(notifications, platform=None):
-    """Send many user notifications through Expo in batches of 100."""
-    notification_list = list(notifications)
-    if not notification_list:
-        return {"targeted": 0, "accepted": 0, "rejected": 0}
+def deliver_notifications_push(notifications, platform=None, broadcast=None):
+    """Queue once per device and retain tickets for the receipt worker."""
+    from .delivery import queue_notifications_push, process_push_deliveries, delivery_summary
 
-    notification_by_user = {
-        notification.user_id: notification
-        for notification in notification_list
-    }
-    device_queryset = PushDevice.objects.filter(
-        user_id__in=notification_by_user,
-        is_active=True,
-    ).only("id", "user_id", "expo_push_token")
-    if platform in {PushDevice.PLATFORM_ANDROID, PushDevice.PLATFORM_IOS}:
-        device_queryset = device_queryset.filter(platform=platform)
-    devices = list(device_queryset)
-
-    unread_counts = {
-        row["user_id"]: row["total"]
-        for row in (
-            Notification.objects
-            .filter(user_id__in=notification_by_user, is_read=False)
-            .values("user_id")
-            .annotate(total=Count("id"))
-        )
-    }
-
-    targeted = len(devices)
-    accepted = 0
-    rejected = 0
-    for offset in range(0, targeted, 100):
-        device_batch = devices[offset:offset + 100]
-        messages = []
-        for device in device_batch:
-            notification = notification_by_user[device.user_id]
-            message = {
-                "to": device.expo_push_token,
-                "title": notification.title,
-                "body": notification.message,
-                "sound": "default",
-                "priority": "high",
-                "channelId": "qot-updates",
-                "badge": unread_counts.get(device.user_id, 1),
-                "data": {
-                    "url": _notification_app_url(notification),
-                    "notification_id": notification.id,
-                    "notification_type": notification.notification_type,
-                    "image_url": notification.image_url,
-                },
-            }
-            if notification.image_url:
-                message["richContent"] = {"image": notification.image_url}
-                message["mutableContent"] = True
-            messages.append(message)
-
-        try:
-            response = requests.post(
-                EXPO_PUSH_URL,
-                json=messages,
-                headers={
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                },
-                timeout=12,
-            )
-            response.raise_for_status()
-            tickets = response.json().get("data", [])
-        except (requests.RequestException, ValueError, AttributeError):
-            rejected += len(device_batch)
-            continue
-
-        invalid_device_ids = []
-        for device, ticket in zip(device_batch, tickets):
-            if ticket.get("status") == "ok":
-                accepted += 1
-            else:
-                rejected += 1
-                if ticket.get("details", {}).get("error") == "DeviceNotRegistered":
-                    invalid_device_ids.append(device.id)
-
-        if len(tickets) < len(device_batch):
-            rejected += len(device_batch) - len(tickets)
-
-        if invalid_device_ids:
-            PushDevice.objects.filter(id__in=invalid_device_ids).update(is_active=False)
-
-    return {
-        "targeted": targeted,
-        "accepted": accepted,
-        "rejected": rejected,
-    }
+    deliveries = queue_notifications_push(notifications, platform=platform, broadcast=broadcast)
+    process_push_deliveries([delivery.pk for delivery in deliveries])
+    return delivery_summary(deliveries)
 
 
 def deliver_notification_email(notification_id):
@@ -425,6 +273,7 @@ def broadcast_notification(notification):
     )
 
 
+@transaction.atomic
 def create_notification(
     *,
     user,
@@ -439,6 +288,7 @@ def create_notification(
     deliver_email=True,
     deliver_push=True,
     dedupe_key=None,
+    send_push_immediately=True,
 ):
     if preference_key:
         profile = getattr(user, "profile", None)
@@ -483,12 +333,16 @@ def create_notification(
             robust=True,
         )
     if deliver_push:
-        transaction.on_commit(
-            lambda notification_id=notification.pk: deliver_notification_push(
-                notification_id
-            ),
-            robust=True,
-        )
+        from .delivery import queue_notifications_push
+
+        queue_notifications_push([notification])
+        if send_push_immediately:
+            transaction.on_commit(
+                lambda notification_id=notification.pk: deliver_notification_push(
+                    notification_id
+                ),
+                robust=True,
+            )
 
     return notification
 

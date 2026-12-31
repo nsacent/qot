@@ -21,4 +21,10 @@ jobs:
           username: ${{ secrets.QOT_VPS_USER }}
           key: ${{ secrets.QOT_VPS_SSH_KEY }}
           port: 22
-          script: /home/qot.ug/deploy_qot.sh
+          script: |
+            set -e
+            /home/qot.ug/deploy_qot.sh
+            install -m 0644 /home/qot.ug/public_html/api/deploy/systemd/qot-push-delivery.service /etc/systemd/system/qot-push-delivery.service
+            install -m 0644 /home/qot.ug/public_html/api/deploy/systemd/qot-push-delivery.timer /etc/systemd/system/qot-push-delivery.timer
+            systemctl daemon-reload
+            systemctl enable --now qot-push-delivery.timer
