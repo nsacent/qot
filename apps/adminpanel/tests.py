@@ -440,6 +440,124 @@ class AdminActivityAuditTests(APITestCase):
         self.assertEqual(moderator_response.status_code, status.HTTP_403_FORBIDDEN)
 
 
+class AdminUserSummaryTests(APITestCase):
+    url = "/api/v1/admin-panel/users/"
+
+    @classmethod
+    def setUpTestData(cls):
+        now = timezone.now()
+        cls.admin = User.objects.create_user(
+            email="summary-admin@example.com",
+            full_name="Summary Administrator",
+            role=User.ROLE_ADMIN,
+            is_staff=True,
+            is_verified=True,
+            date_joined=now - timedelta(days=10),
+        )
+        for index in range(21):
+            user = User.objects.create_user(
+                email=f"recent-summary-{index}@example.com",
+                full_name=f"Recent Member {index}",
+                is_verified=True,
+                date_joined=now - timedelta(minutes=index),
+            )
+            if index == 0:
+                cls.ordinary_user = user
+
+        # All banned/staff accounts and some verification states fall outside
+        # the first page, so page-local counts cannot satisfy these assertions.
+        for index in range(7):
+            User.objects.create_user(
+                email=f"older-summary-{index}@example.com",
+                full_name=f"Older Member {index}",
+                is_verified=index < 4,
+                is_banned=index in (0, 1, 4),
+                date_joined=now - timedelta(days=1, minutes=index),
+            )
+        User.objects.create_user(
+            email="older-summary-admin@example.com",
+            full_name="Older Administrator",
+            role=User.ROLE_ADMIN,
+            is_verified=True,
+            date_joined=now - timedelta(days=2),
+        )
+        cls.moderator = User.objects.create_user(
+            email="older-summary-moderator@example.com",
+            full_name="Older Moderator",
+            role=User.ROLE_MODERATOR,
+            date_joined=now - timedelta(days=3),
+        )
+
+    def setUp(self):
+        self.client.force_authenticate(self.admin)
+
+    def test_summary_covers_all_matching_users_on_every_page(self):
+        expected = {"total": 31, "verified": 27, "banned": 3, "staff": 3}
+        for params, page_length in (({}, 20), ({"page": 2}, 11), ({"page_size": 7}, 7)):
+            with self.subTest(params=params):
+                response = self.client.get(self.url, params)
+
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data["count"], 31)
+                self.assertEqual(response.data["summary"], expected)
+                self.assertEqual(len(response.data["results"]), page_length)
+                self.assertIn("next", response.data)
+                self.assertIn("previous", response.data)
+
+    def test_summary_respects_combined_filters(self):
+        cases = (
+            ({"search": "Older"}, {"total": 9, "verified": 5, "banned": 3, "staff": 2}),
+            (
+                {"search": "Older", "is_verified": "true"},
+                {"total": 5, "verified": 5, "banned": 2, "staff": 1},
+            ),
+            (
+                {"search": "Older", "role": "user", "is_banned": "true"},
+                {"total": 3, "verified": 2, "banned": 3, "staff": 0},
+            ),
+            (
+                {"search": "Older", "role": "moderator", "is_verified": "false", "is_banned": "false"},
+                {"total": 1, "verified": 0, "banned": 0, "staff": 1},
+            ),
+            ({"is_verified": "false"}, {"total": 4, "verified": 0, "banned": 1, "staff": 1}),
+            ({"is_banned": "false"}, {"total": 28, "verified": 25, "banned": 0, "staff": 3}),
+        )
+        for params, expected in cases:
+            with self.subTest(params=params):
+                response = self.client.get(self.url, params)
+
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                self.assertEqual(response.data["count"], expected["total"])
+                self.assertEqual(response.data["summary"], expected)
+
+    def test_empty_results_have_zero_summary(self):
+        response = self.client.get(self.url, {"search": "No matching summary account"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 0)
+        self.assertEqual(response.data["results"], [])
+        self.assertEqual(response.data["summary"], {"total": 0, "verified": 0, "banned": 0, "staff": 0})
+
+    def test_moderator_can_read_summary(self):
+        self.client.force_authenticate(self.moderator)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["summary"]["staff"], 3)
+
+    def test_ordinary_and_unauthenticated_users_cannot_read_summary(self):
+        self.client.force_authenticate(self.ordinary_user)
+        ordinary_response = self.client.get(self.url)
+        self.client.force_authenticate(user=None)
+        anonymous_response = self.client.get(self.url)
+
+        self.assertEqual(ordinary_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(anonymous_response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn("summary", ordinary_response.data)
+        self.assertNotIn("summary", anonymous_response.data)
+
+
 class AdminUserManagementTests(APITestCase):
     def setUp(self):
         self.admin = User.objects.create_user(

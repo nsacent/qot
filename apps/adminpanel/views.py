@@ -1144,6 +1144,28 @@ class AdminUserListAPIView(generics.ListAPIView):
 
         return queryset
 
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        summary = queryset.aggregate(
+            total=Count("id"),
+            verified=Count("id", filter=Q(is_verified=True)),
+            banned=Count("id", filter=Q(is_banned=True)),
+            staff=Count(
+                "id",
+                filter=Q(role__in=[User.ROLE_ADMIN, User.ROLE_MODERATOR]),
+            ),
+        )
+        page = self.paginate_queryset(queryset)
+
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            response = self.get_paginated_response(serializer.data)
+            response.data["summary"] = summary
+            return response
+
+        serializer = self.get_serializer(queryset, many=True)
+        return Response({"results": serializer.data, "summary": summary})
+
 
 class AdminUserDetailAPIView(generics.RetrieveAPIView):
     serializer_class = AdminUserDetailSerializer
