@@ -1,5 +1,8 @@
+import re
+
 from django.db import transaction
-from django.db.models import Avg, Count, Sum
+from django.db.models import Avg, Count, Q, Sum
+from django.utils import timezone
 from rest_framework import serializers
 
 from apps.accounts.models import User
@@ -152,6 +155,30 @@ class AdminPushBroadcastCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"user_ids": "Select at least one user."}
             )
+
+        action_url = attrs.get("action_url", "")
+        if action_url == "qot://ads" or action_url.startswith("qot://ads/"):
+            match = re.fullmatch(r"qot://ads/([0-9]+)", action_url)
+            listing_id = int(match.group(1)) if match else 0
+            listing = None
+            if 0 < listing_id <= 9223372036854775807:
+                listing = (
+                    Listing.objects.select_related("seller")
+                    .filter(
+                        pk=listing_id,
+                        status=Listing.STATUS_ACTIVE,
+                        seller__is_active=True,
+                        seller__is_banned=False,
+                        seller__is_frozen=False,
+                    )
+                    .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+                    .first()
+                )
+            if listing is None:
+                raise serializers.ValidationError(
+                    {"action_url": "Choose a published, available QOT ad."}
+                )
+            attrs["listing"] = listing
         return attrs
 
 class AdminUserSerializer(serializers.ModelSerializer):

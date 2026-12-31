@@ -69,6 +69,7 @@ from .serializers import (
 )
 
 from apps.notifications.services import (
+    _listing_cover_url,
     create_listing_approved_notification,
     create_listing_rejected_notification,
     create_listing_deleted_notification,
@@ -231,6 +232,7 @@ class AdminPushBroadcastListCreateAPIView(APIView):
         audience = payload["audience"]
         delivery_type = payload["delivery_type"]
         selected_user_ids = payload.get("user_ids", [])
+        listing = payload.get("listing")
 
         users = (
             User.objects
@@ -255,6 +257,13 @@ class AdminPushBroadcastListCreateAPIView(APIView):
             users = users.filter(id__in=selected_user_ids)
 
         user_list = list(users)
+        if listing is not None:
+            user_list = [
+                user for user in user_list
+                if not user.is_frozen and (
+                    getattr(getattr(user, "profile", None), "notification_preferences", {}) or {}
+                ).get("new_ads", True) is not False
+            ]
         if delivery_type == AdminPushBroadcast.DELIVERY_MARKETING:
             user_list = [
                 user
@@ -284,17 +293,22 @@ class AdminPushBroadcastListCreateAPIView(APIView):
             image_url = (
                 request.build_absolute_uri(admin_broadcast.image.url)
                 if admin_broadcast.image
-                else ""
+                else _listing_cover_url(listing)
             )
             notifications = Notification.objects.bulk_create(
                 [
                     Notification(
                         user=user,
-                        notification_type=Notification.TYPE_ANNOUNCEMENT,
+                        notification_type=(
+                            Notification.TYPE_LISTING_PUBLISHED
+                            if listing is not None
+                            else Notification.TYPE_ANNOUNCEMENT
+                        ),
                         title=admin_broadcast.title,
                         message=admin_broadcast.message,
                         action_url=admin_broadcast.action_url,
                         image_url=image_url,
+                        listing=listing,
                     )
                     for user in user_list
                 ],

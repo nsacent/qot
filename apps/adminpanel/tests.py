@@ -181,6 +181,188 @@ class AdminPushBroadcastTests(APITestCase):
         self.assertEqual(notification.image_url, response.data["image_url"])
         broadcast.assert_called_once_with(notification)
 
+    def make_ad_listing(self):
+        seller = User.objects.create_user(
+            phone="+256700009003",
+            full_name="Ad Seller",
+            password="test-password",
+        )
+        region = Region.objects.create(name="Push Central", slug="push-central")
+        city = City.objects.create(region=region, name="Push Kampala", slug="push-kampala")
+        category = Category.objects.create(name="Push Furniture", slug="push-furniture")
+        return Listing.objects.create(
+            seller=seller,
+            category=category,
+            city=city,
+            title="A newly published furniture ad",
+            slug="newly-published-furniture-ad",
+            description="A public ad used to verify manual marketplace notifications.",
+            price="100000.00",
+            status=Listing.STATUS_ACTIVE,
+            expires_at=timezone.now() + timedelta(days=30),
+        )
+
+    def make_ad_recipient(self, index, preferences=None, **flags):
+        user = User.objects.create_user(
+            phone=f"+256710{index:06d}",
+            full_name=f"Ad recipient {index}",
+            password="test-password",
+            **flags,
+        )
+        if preferences is not None:
+            user.profile.notification_preferences = preferences
+            user.profile.save(update_fields=["notification_preferences"])
+        return user
+
+    def post_ad_broadcast(self, listing, **overrides):
+        self.client.force_authenticate(self.admin)
+        return self.client.post(
+            "/api/v1/admin-panel/push-notifications/",
+            {
+                "title": "New on QOT",
+                "message": "See this newly published ad.",
+                "audience": "selected",
+                "user_ids": [self.user.pk],
+                "delivery_type": "announcement",
+                "action_url": f"qot://ads/{listing.pk}",
+                **overrides,
+            },
+            format="json",
+        )
+
+    @patch("apps.adminpanel.views.broadcast_notification")
+    @patch("apps.adminpanel.views.deliver_notifications_push")
+    def test_manual_ad_alert_respects_preferences_and_account_eligibility(self, deliver_push, broadcast):
+        deliver_push.return_value = {"targeted": 1, "accepted": 1, "rejected": 0}
+        listing = self.make_ad_listing()
+        opted_out = self.make_ad_recipient(1, {"new_ads": False})
+        legacy = self.make_ad_recipient(2, {})
+        frozen = self.make_ad_recipient(3, is_frozen=True)
+        banned = self.make_ad_recipient(4, is_banned=True)
+        inactive = self.make_ad_recipient(5, is_active=False)
+        selected = [self.user, opted_out, legacy, frozen, banned, inactive]
+
+        response = self.post_ad_broadcast(listing, user_ids=[user.pk for user in selected])
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["matched_users"], 2)
+        self.assertSetEqual(
+            set(Notification.objects.values_list("user_id", flat=True)),
+            {self.user.pk, legacy.pk},
+        )
+        delivered_notifications = deliver_push.call_args.args[0]
+        self.assertSetEqual(
+            {notification.user_id for notification in delivered_notifications},
+            {self.user.pk, legacy.pk},
+        )
+        self.assertEqual(broadcast.call_count, 2)
+
+    @override_settings(PUBLIC_API_URL="https://api.qot.test")
+    @patch("apps.adminpanel.views.broadcast_notification")
+    @patch("apps.adminpanel.views.deliver_notifications_push")
+    def test_manual_ad_alert_binds_listing_and_uses_existing_cover(self, deliver_push, broadcast):
+        deliver_push.return_value = {"targeted": 1, "accepted": 1, "rejected": 0}
+        listing = self.make_ad_listing()
+        ListingImage.objects.create(
+            listing=listing,
+            image="listings/images/chair.jpg",
+            social_image="listings/social/chair.jpg",
+            is_primary=True,
+        )
+
+        response = self.post_ad_broadcast(listing)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        notification = Notification.objects.get(user=self.user)
+        self.assertEqual(notification.notification_type, Notification.TYPE_LISTING_PUBLISHED)
+        self.assertEqual(notification.listing_id, listing.pk)
+        self.assertEqual(notification.action_url, f"qot://ads/{listing.pk}")
+        self.assertEqual(notification.image_url, "https://api.qot.test/media/listings/social/chair.jpg")
+        broadcast.assert_called_once_with(notification)
+
+    @patch("apps.adminpanel.views.broadcast_notification")
+    @patch("apps.adminpanel.views.deliver_notifications_push")
+    def test_manual_marketing_ad_requires_both_preferences(self, deliver_push, broadcast):
+        deliver_push.return_value = {"targeted": 0, "accepted": 0, "rejected": 0}
+        listing = self.make_ad_listing()
+        enabled = self.make_ad_recipient(1, {"new_ads": True, "marketing": True})
+        legacy = self.make_ad_recipient(2, {"marketing": True})
+        ad_muted = self.make_ad_recipient(3, {"new_ads": False, "marketing": True})
+        selected = [self.user, enabled, legacy, ad_muted]
+
+        response = self.post_ad_broadcast(
+            listing,
+            delivery_type="marketing",
+            user_ids=[user.pk for user in selected],
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["matched_users"], 2)
+        self.assertSetEqual(
+            set(Notification.objects.values_list("user_id", flat=True)),
+            {enabled.pk, legacy.pk},
+        )
+
+    @patch("apps.adminpanel.views.deliver_notifications_push")
+    def test_manual_ad_alert_rejects_invalid_ad_ids_without_sending(self, deliver_push):
+        listing = self.make_ad_listing()
+        for action_url in (
+            "qot://ads", "qot://ads/not-a-number", "qot://ads/0",
+            "qot://ads/999999999", "qot://ads/999999999999999999999999",
+            f"qot://ads/{listing.pk}/extra",
+        ):
+            with self.subTest(action_url=action_url):
+                response = self.post_ad_broadcast(listing, action_url=action_url)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("action_url", response.data)
+        self.assertFalse(AdminPushBroadcast.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+        deliver_push.assert_not_called()
+
+    @patch("apps.adminpanel.views.deliver_notifications_push")
+    def test_manual_ad_alert_rejects_unpublished_or_expired_ads(self, deliver_push):
+        listing = self.make_ad_listing()
+        statuses = [value for value, _ in Listing.STATUS_CHOICES if value != Listing.STATUS_ACTIVE]
+        for listing_status in statuses:
+            with self.subTest(listing_status=listing_status):
+                Listing.objects.filter(pk=listing.pk).update(status=listing_status)
+                response = self.post_ad_broadcast(listing)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        Listing.objects.filter(pk=listing.pk).update(
+            status=Listing.STATUS_ACTIVE,
+            expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        self.assertEqual(self.post_ad_broadcast(listing).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(AdminPushBroadcast.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+        deliver_push.assert_not_called()
+
+    @patch("apps.adminpanel.views.deliver_notifications_push")
+    def test_manual_ad_alert_rejects_ineligible_sellers(self, deliver_push):
+        listing = self.make_ad_listing()
+        for field, value in (("is_active", False), ("is_banned", True), ("is_frozen", True)):
+            with self.subTest(field=field):
+                User.objects.filter(pk=listing.seller_id).update(
+                    **{"is_active": True, "is_banned": False, "is_frozen": False, field: value}
+                )
+                response = self.post_ad_broadcast(listing)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(AdminPushBroadcast.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+        deliver_push.assert_not_called()
+
+    @patch("apps.adminpanel.views.broadcast_notification")
+    @patch("apps.adminpanel.views.deliver_notifications_push")
+    def test_manual_conversation_link_keeps_existing_behavior(self, deliver_push, broadcast):
+        deliver_push.return_value = {"targeted": 1, "accepted": 1, "rejected": 0}
+        listing = self.make_ad_listing()
+        response = self.post_ad_broadcast(listing, action_url="qot://messages/123")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        notification = Notification.objects.get(user=self.user)
+        self.assertIsNone(notification.listing_id)
+        self.assertEqual(notification.notification_type, Notification.TYPE_ANNOUNCEMENT)
+        self.assertEqual(notification.action_url, "qot://messages/123")
+
 
 class BackupServiceRoundTripTests(SimpleTestCase):
     def setUp(self):
