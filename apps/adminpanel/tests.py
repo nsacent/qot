@@ -635,6 +635,7 @@ class AdminUserSummaryTests(APITestCase):
             is_staff=True,
             is_verified=True,
             date_joined=now - timedelta(days=10),
+            email_verified_at=now,
         )
         for index in range(21):
             user = User.objects.create_user(
@@ -642,6 +643,9 @@ class AdminUserSummaryTests(APITestCase):
                 full_name=f"Recent Member {index}",
                 is_verified=True,
                 date_joined=now - timedelta(minutes=index),
+                email_verified_at=now if index < 2 else None,
+                phone="+256700007001" if index == 0 else None,
+                phone_verified_at=now if index == 0 else None,
             )
             if index == 0:
                 cls.ordinary_user = user
@@ -655,6 +659,9 @@ class AdminUserSummaryTests(APITestCase):
                 is_verified=index < 4,
                 is_banned=index in (0, 1, 4),
                 date_joined=now - timedelta(days=1, minutes=index),
+                email_verified_at=now if index in (0, 1, 3) else None,
+                phone=f"+25670000710{index}" if index in (1, 2, 3) else None,
+                phone_verified_at=now if index in (0, 1, 2, 4) else None,
             )
         User.objects.create_user(
             email="older-summary-admin@example.com",
@@ -662,19 +669,25 @@ class AdminUserSummaryTests(APITestCase):
             role=User.ROLE_ADMIN,
             is_verified=True,
             date_joined=now - timedelta(days=2),
+            email_verified_at=now,
         )
         cls.moderator = User.objects.create_user(
             email="older-summary-moderator@example.com",
             full_name="Older Moderator",
             role=User.ROLE_MODERATOR,
             date_joined=now - timedelta(days=3),
+            phone="+256700007110",
+            phone_verified_at=now,
         )
 
     def setUp(self):
         self.client.force_authenticate(self.admin)
 
     def test_summary_covers_all_matching_users_on_every_page(self):
-        expected = {"total": 31, "verified": 27, "banned": 3, "staff": 3}
+        expected = {
+            "total": 31, "verified": 27, "email_verified": 7,
+            "phone_verified": 4, "banned": 3, "staff": 3,
+        }
         for params, page_length in (({}, 20), ({"page": 2}, 11), ({"page_size": 7}, 7)):
             with self.subTest(params=params):
                 response = self.client.get(self.url, params)
@@ -688,21 +701,29 @@ class AdminUserSummaryTests(APITestCase):
 
     def test_summary_respects_combined_filters(self):
         cases = (
-            ({"search": "Older"}, {"total": 9, "verified": 5, "banned": 3, "staff": 2}),
+            ({"search": "Older"}, {"total": 9, "verified": 5, "email_verified": 4, "phone_verified": 3, "banned": 3, "staff": 2}),
             (
                 {"search": "Older", "is_verified": "true"},
-                {"total": 5, "verified": 5, "banned": 2, "staff": 1},
+                {"total": 5, "verified": 5, "email_verified": 4, "phone_verified": 2, "banned": 2, "staff": 1},
             ),
             (
                 {"search": "Older", "role": "user", "is_banned": "true"},
-                {"total": 3, "verified": 2, "banned": 3, "staff": 0},
+                {"total": 3, "verified": 2, "email_verified": 2, "phone_verified": 1, "banned": 3, "staff": 0},
             ),
             (
                 {"search": "Older", "role": "moderator", "is_verified": "false", "is_banned": "false"},
-                {"total": 1, "verified": 0, "banned": 0, "staff": 1},
+                {"total": 1, "verified": 0, "email_verified": 0, "phone_verified": 1, "banned": 0, "staff": 1},
             ),
-            ({"is_verified": "false"}, {"total": 4, "verified": 0, "banned": 1, "staff": 1}),
-            ({"is_banned": "false"}, {"total": 28, "verified": 25, "banned": 0, "staff": 3}),
+            ({"is_verified": "false"}, {"total": 4, "verified": 0, "email_verified": 0, "phone_verified": 1, "banned": 1, "staff": 1}),
+            ({"is_banned": "false"}, {"total": 28, "verified": 25, "email_verified": 5, "phone_verified": 3, "banned": 0, "staff": 3}),
+            (
+                {"search": "Older", "email_verified": "true", "phone_verified": "false"},
+                {"total": 3, "verified": 3, "email_verified": 3, "phone_verified": 0, "banned": 1, "staff": 1},
+            ),
+            (
+                {"search": "Older", "role": "user", "email_verified": "false", "phone_verified": "true", "is_banned": "false"},
+                {"total": 1, "verified": 1, "email_verified": 0, "phone_verified": 1, "banned": 0, "staff": 0},
+            ),
         )
         for params, expected in cases:
             with self.subTest(params=params):
@@ -718,7 +739,10 @@ class AdminUserSummaryTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 0)
         self.assertEqual(response.data["results"], [])
-        self.assertEqual(response.data["summary"], {"total": 0, "verified": 0, "banned": 0, "staff": 0})
+        self.assertEqual(response.data["summary"], {
+            "total": 0, "verified": 0, "email_verified": 0,
+            "phone_verified": 0, "banned": 0, "staff": 0,
+        })
 
     def test_moderator_can_read_summary(self):
         self.client.force_authenticate(self.moderator)

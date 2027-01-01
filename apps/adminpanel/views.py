@@ -1206,6 +1206,15 @@ class AdminUserListAPIView(generics.ListAPIView):
         IsAdminOrModerator,
     ]
 
+    @staticmethod
+    def contact_verification_queries():
+        # Match User.email_verified / User.phone_verified exactly: timestamps
+        # alone do not verify a missing or empty contact value.
+        return {
+            "email_verified": Q(email__isnull=False, email_verified_at__isnull=False) & ~Q(email=""),
+            "phone_verified": Q(phone__isnull=False, phone_verified_at__isnull=False) & ~Q(phone=""),
+        }
+
     def get_queryset(self):
         queryset = User.objects.select_related("profile").order_by("-date_joined")
 
@@ -1236,13 +1245,23 @@ class AdminUserListAPIView(generics.ListAPIView):
         if is_verified == "false":
             queryset = queryset.filter(is_verified=False)
 
+        for field, verified_query in self.contact_verification_queries().items():
+            selected = self.request.query_params.get(field)
+            if selected == "true":
+                queryset = queryset.filter(verified_query)
+            elif selected == "false":
+                queryset = queryset.exclude(verified_query)
+
         return queryset
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
+        contact_queries = self.contact_verification_queries()
         summary = queryset.aggregate(
             total=Count("id"),
             verified=Count("id", filter=Q(is_verified=True)),
+            email_verified=Count("id", filter=contact_queries["email_verified"]),
+            phone_verified=Count("id", filter=contact_queries["phone_verified"]),
             banned=Count("id", filter=Q(is_banned=True)),
             staff=Count(
                 "id",

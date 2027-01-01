@@ -62,6 +62,70 @@ class AdminUserContactVerificationTests(APITestCase):
                 self.assert_contact_states(response.data, user, email_verified, phone_verified)
                 self.assertEqual(response.data["is_verified"], user.is_verified)
 
+    def test_list_distinguishes_actual_contact_states_without_changing_account_totals(self):
+        response = self.client.get(
+            "/api/v1/admin-panel/users/", {"search": "Contact Case"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 7)
+        self.assertEqual(response.data["summary"], {
+            "total": 7, "verified": 5, "email_verified": 3,
+            "phone_verified": 3, "banned": 0, "staff": 0,
+        })
+        rows = {row["id"]: row for row in response.data["results"]}
+        self.assertEqual(set(rows), {user.pk for _, user, _, _ in self.cases})
+        for label, user, email_verified, phone_verified in self.cases:
+            with self.subTest(label=label):
+                self.assertIs(rows[user.pk]["email_verified"], email_verified)
+                self.assertIs(rows[user.pk]["phone_verified"], phone_verified)
+                self.assertIs(rows[user.pk]["is_verified"], user.is_verified)
+
+    def test_contact_filters_match_actual_states_including_absent_contacts(self):
+        cases = (
+            ({"email_verified": "true"}, (0, 2, 6)),
+            ({"email_verified": "false"}, (1, 3, 4, 5)),
+            ({"phone_verified": "true"}, (1, 2, 5)),
+            ({"phone_verified": "false"}, (0, 3, 4, 6)),
+            ({"email_verified": "true", "phone_verified": "true"}, (2,)),
+            ({"email_verified": "false", "phone_verified": "false"}, (3, 4)),
+            ({"email_verified": "true", "phone_verified": "false"}, (0, 6)),
+            ({"email_verified": "false", "phone_verified": "true"}, (1, 5)),
+            ({"email_verified": "true", "phone_verified": "true", "is_verified": "true"}, ()),
+        )
+        for filters, expected_indices in cases:
+            with self.subTest(filters=filters):
+                response = self.client.get(
+                    "/api/v1/admin-panel/users/", {"search": "Contact Case", **filters},
+                )
+                self.assertEqual(response.status_code, 200)
+                expected_cases = [self.cases[index] for index in expected_indices]
+                self.assertEqual(
+                    {row["id"] for row in response.data["results"]},
+                    {user.pk for _, user, _, _ in expected_cases},
+                )
+                self.assertEqual(response.data["summary"], {
+                    "total": len(expected_cases),
+                    "verified": sum(user.is_verified for _, user, _, _ in expected_cases),
+                    "email_verified": sum(verified for _, _, verified, _ in expected_cases),
+                    "phone_verified": sum(verified for _, _, _, verified in expected_cases),
+                    "banned": 0,
+                    "staff": 0,
+                })
+
+    def test_empty_email_with_stale_timestamp_is_not_counted_as_verified(self):
+        User.objects.create_user(
+            phone="+256700008130", email="", full_name="Blank Email Verification",
+            password="test-password", email_verified_at=self.verified_at,
+        )
+        response = self.client.get(
+            "/api/v1/admin-panel/users/",
+            {"search": "Blank Email Verification", "email_verified": "false"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 1)
+        self.assertFalse(response.data["results"][0]["email_verified"])
+        self.assertEqual(response.data["summary"]["email_verified"], 0)
+
     def test_patch_response_preserves_contact_states_when_generic_flag_changes(self):
         for label, user, email_verified, phone_verified in self.cases:
             with self.subTest(label=label):

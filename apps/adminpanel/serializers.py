@@ -206,6 +206,8 @@ class AdminPushBroadcastCreateSerializer(serializers.Serializer):
         return attrs
 
 class AdminUserSerializer(serializers.ModelSerializer):
+    email_verified = serializers.BooleanField(read_only=True)
+    phone_verified = serializers.BooleanField(read_only=True)
     avatar_url = serializers.SerializerMethodField()
 
     class Meta:
@@ -220,6 +222,8 @@ class AdminUserSerializer(serializers.ModelSerializer):
             "is_frozen",
             "frozen_at",
             "is_verified",
+            "email_verified",
+            "phone_verified",
             "is_banned",
             "banned_reason",
             "is_staff",
@@ -238,8 +242,6 @@ class AdminUserSerializer(serializers.ModelSerializer):
 
 
 class AdminUserDetailSerializer(AdminUserSerializer):
-    email_verified = serializers.BooleanField(read_only=True)
-    phone_verified = serializers.BooleanField(read_only=True)
     business_name = serializers.CharField(
         source="profile.business_name",
         read_only=True,
@@ -264,8 +266,6 @@ class AdminUserDetailSerializer(AdminUserSerializer):
 
     class Meta(AdminUserSerializer.Meta):
         fields = AdminUserSerializer.Meta.fields + [
-            "email_verified",
-            "phone_verified",
             "email_verified_at",
             "phone_verified_at",
             "last_login",
