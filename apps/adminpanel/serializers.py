@@ -6,6 +6,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from apps.accounts.models import User
+from apps.accounts.phone_numbers import normalize_ugandan_phone
 from apps.listings.models import Listing
 from apps.listings.review_changes import (
     build_listing_review_snapshot,
@@ -237,6 +238,8 @@ class AdminUserSerializer(serializers.ModelSerializer):
 
 
 class AdminUserDetailSerializer(AdminUserSerializer):
+    email_verified = serializers.BooleanField(read_only=True)
+    phone_verified = serializers.BooleanField(read_only=True)
     business_name = serializers.CharField(
         source="profile.business_name",
         read_only=True,
@@ -261,6 +264,10 @@ class AdminUserDetailSerializer(AdminUserSerializer):
 
     class Meta(AdminUserSerializer.Meta):
         fields = AdminUserSerializer.Meta.fields + [
+            "email_verified",
+            "phone_verified",
+            "email_verified_at",
+            "phone_verified_at",
             "last_login",
             "updated_at",
             "business_name",
@@ -367,6 +374,9 @@ class AdminUserDetailSerializer(AdminUserSerializer):
 
 
 class AdminUserUpdateSerializer(serializers.ModelSerializer):
+    email_verified = serializers.BooleanField(required=False)
+    phone_verified = serializers.BooleanField(required=False)
+
     class Meta:
         model = User
         fields = [
@@ -376,6 +386,8 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
             "role",
             "is_active",
             "is_verified",
+            "email_verified",
+            "phone_verified",
         ]
         extra_kwargs = {
             "phone": {"allow_null": True, "allow_blank": True, "required": False},
@@ -392,6 +404,11 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
 
     def validate_phone(self, value):
         value = value.strip() if value else None
+        if value:
+            try:
+                value = normalize_ugandan_phone(value)
+            except ValueError as error:
+                raise serializers.ValidationError(str(error)) from error
 
         if value and User.objects.filter(phone=value).exclude(pk=self.instance.pk).exists():
             raise serializers.ValidationError("This phone number is already in use.")
@@ -413,6 +430,14 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
         final_email = attrs.get("email", target.email)
         final_role = attrs.get("role", target.role)
         final_is_active = attrs.get("is_active", target.is_active)
+
+        verification_errors = {}
+        if attrs.get("email_verified") is True and not final_email:
+            verification_errors["email_verified"] = "Add an email address before marking it verified."
+        if attrs.get("phone_verified") is True and not final_phone:
+            verification_errors["phone_verified"] = "Add a phone number before marking it verified."
+        if verification_errors:
+            raise serializers.ValidationError(verification_errors)
 
         if not final_phone and not final_email:
             raise serializers.ValidationError(
@@ -460,6 +485,36 @@ class AdminUserUpdateSerializer(serializers.ModelSerializer):
         return attrs
 
     def update(self, instance, validated_data):
+        verification_updates = {
+            channel: validated_data.pop(f"{channel}_verified")
+            for channel in ("email", "phone")
+            if f"{channel}_verified" in validated_data
+        }
+        final_email = validated_data.get("email", instance.email)
+        final_phone = validated_data.get("phone", instance.phone)
+        contact_changed = {
+            "email": (final_email or "").strip().casefold() != (instance.email or "").strip().casefold(),
+            "phone": final_phone != instance.phone,
+        }
+        now = timezone.now()
+        for channel in ("email", "phone"):
+            timestamp_field = f"{channel}_verified_at"
+            if contact_changed[channel]:
+                validated_data[timestamp_field] = None
+            if channel in verification_updates:
+                if not verification_updates[channel]:
+                    validated_data[timestamp_field] = None
+                elif contact_changed[channel] or not getattr(instance, f"{channel}_verified"):
+                    validated_data[timestamp_field] = now
+
+        # Explicit channel decisions reflect actual contact verification. The
+        # historical account-only override remains compatible for older clients.
+        if verification_updates or (any(contact_changed.values()) and "is_verified" not in validated_data):
+            validated_data["is_verified"] = bool(
+                (final_email and validated_data.get("email_verified_at", instance.email_verified_at))
+                or (final_phone and validated_data.get("phone_verified_at", instance.phone_verified_at))
+            )
+
         instance = super().update(instance, validated_data)
         should_be_staff = instance.is_superuser or instance.role in {
             User.ROLE_ADMIN,
